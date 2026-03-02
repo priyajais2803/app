@@ -16,11 +16,12 @@ const Lesson = sequelize.define('Lesson', {
         allowNull: false,
     },
     type: {
-        type: DataTypes.ENUM('video', 'pdf'),
+        type: DataTypes.STRING(10),   // 'video' | 'pdf'  — SQLite has no ENUM
         allowNull: false,
+        validate: { isIn: [['video', 'pdf']] },
     },
     file_url: {
-        type: DataTypes.STRING(500),
+        type: DataTypes.STRING(500),  // stores the local filename (e.g. 1234-abc.mp4)
         allowNull: false,
     },
     sort_order: {

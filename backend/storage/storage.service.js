@@ -1,68 +1,85 @@
-const { PutObjectCommand, DeleteObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
-const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
-const s3Client = require('../config/s3');
+/**
+ * Storage Service — Local Disk
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Stores uploaded lesson files on the local filesystem under /uploads/.
+ * Files are served statically by Express.
+ * When you're ready to move to S3/R2/Cloudflare, only this file needs to change.
+ */
+
+const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 
-const BUCKET = process.env.S3_BUCKET_NAME;
+const UPLOAD_DIR = path.join(__dirname, '../uploads');
 
-const uploadFile = async (file) => {
-    const ext = path.extname(file.originalname);
-    const key = `uploads/${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+// Ensure the uploads folder exists on startup
+if (!fs.existsSync(UPLOAD_DIR)) {
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
 
-    const command = new PutObjectCommand({
-        Bucket: BUCKET,
-        Key: key,
-        Body: file.buffer,
-        ContentType: file.mimetype,
-    });
+// ─── Multer — Disk Storage ───────────────────────────────────────────────────
+const diskStorage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+        const ext = path.extname(file.originalname);
+        const unique = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+        cb(null, `${unique}${ext}`);
+    },
+});
 
-    await s3Client.send(command);
-
-    // Construct the public URL
-    const endpoint = process.env.S3_ENDPOINT;
-    const fileUrl = `${endpoint}/${BUCKET}/${key}`;
-
-    return { key, fileUrl };
-};
-
-const deleteFile = async (key) => {
-    const command = new DeleteObjectCommand({
-        Bucket: BUCKET,
-        Key: key,
-    });
-
-    await s3Client.send(command);
-};
-
-const generateSignedUrl = async (key, expiresIn = 3600) => {
-    const command = new GetObjectCommand({
-        Bucket: BUCKET,
-        Key: key,
-    });
-
-    const url = await getSignedUrl(s3Client, command, { expiresIn });
-    return url;
-};
-
-// Extract the S3 key from a full URL
-const extractKeyFromUrl = (fileUrl) => {
-    try {
-        const url = new URL(fileUrl);
-        // Remove leading slash and bucket name prefix
-        const pathParts = url.pathname.split('/').filter(Boolean);
-        if (pathParts[0] === BUCKET) {
-            return pathParts.slice(1).join('/');
+const upload = multer({
+    storage: diskStorage,
+    limits: { fileSize: (parseInt(process.env.MAX_FILE_SIZE_MB) || 100) * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+        const allowed = [
+            'video/mp4', 'video/webm', 'video/avi', 'video/quicktime',
+            'application/pdf',
+        ];
+        if (allowed.includes(file.mimetype)) {
+            cb(null, true);
+        } else {
+            cb(new Error('Invalid file type. Only MP4, WebM, AVI, MOV videos and PDFs allowed.'));
         }
-        return pathParts.join('/');
-    } catch {
-        return fileUrl;
+    },
+});
+
+// ─── Save a file from buffer (for direct buffer uploads if needed) ───────────
+const saveBuffer = async (file) => {
+    const ext = path.extname(file.originalname);
+    const unique = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+    const filename = `${unique}${ext}`;
+    const filepath = path.join(UPLOAD_DIR, filename);
+
+    return new Promise((resolve, reject) => {
+        fs.writeFile(filepath, file.buffer, (err) => {
+            if (err) return reject(err);
+            resolve({ filename, filepath });
+        });
+    });
+};
+
+// ─── Delete a file by its stored filename ───────────────────────────────────
+const deleteFile = async (filename) => {
+    if (!filename) return;
+    const filepath = path.join(UPLOAD_DIR, path.basename(filename));
+    try {
+        if (fs.existsSync(filepath)) fs.unlinkSync(filepath);
+    } catch (err) {
+        console.error('⚠️  Could not delete file:', filename, err.message);
     }
 };
 
+// ─── Build the public URL served by Express static ───────────────────────────
+const getFileUrl = (req, filename) => {
+    if (!filename) return null;
+    const host = `${req.protocol}://${req.get('host')}`;
+    return `${host}/uploads/${path.basename(filename)}`;
+};
+
 module.exports = {
-    uploadFile,
-    deleteFile,
-    generateSignedUrl,
-    extractKeyFromUrl,
+    upload,       // multer middleware
+    saveBuffer,   // save a buffer directly
+    deleteFile,   // delete by filename
+    getFileUrl,   // build a full URL from req + filename
 };

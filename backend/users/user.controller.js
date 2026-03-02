@@ -53,20 +53,21 @@ const updateProfile = async (req, res, next) => {
     }
 };
 
-// ─── GET /api/users  (admin only, paginated + filterable) ───────────────────
+// ─── GET /api/users  (admin, paginated + filterable) ────────────────────────
 const listUsers = async (req, res, next) => {
     try {
-        const page  = Math.max(1, parseInt(req.query.page)  || 1);
+        const page = Math.max(1, parseInt(req.query.page) || 1);
         const limit = Math.min(100, parseInt(req.query.limit) || 20);
         const offset = (page - 1) * limit;
 
-        // Build dynamic where clause
         const where = {};
+
+        // SQLite uses Op.like (case-insensitive done with LOWER())
         if (req.query.search) {
             const term = `%${req.query.search}%`;
             where[Op.or] = [
-                { name:  { [Op.iLike]: term } },
-                { email: { [Op.iLike]: term } },
+                { name: { [Op.like]: term } },
+                { email: { [Op.like]: term } },
             ];
         }
         if (req.query.role && ['admin', 'student'].includes(req.query.role)) {
@@ -84,7 +85,7 @@ const listUsers = async (req, res, next) => {
         res.json({
             users,
             pagination: {
-                total:      count,
+                total: count,
                 page,
                 limit,
                 totalPages: Math.ceil(count / limit),
@@ -95,38 +96,27 @@ const listUsers = async (req, res, next) => {
     }
 };
 
-// ─── GET /api/users/:id  (admin only) ───────────────────────────────────────
+// ─── GET /api/users/:id  (admin) ─────────────────────────────────────────────
 const getUserById = async (req, res, next) => {
     try {
         const user = await User.findByPk(req.params.id, {
             attributes: { exclude: ['password_hash'] },
         });
-
-        if (!user) {
-            return res.status(404).json({ error: 'User not found.' });
-        }
-
+        if (!user) return res.status(404).json({ error: 'User not found.' });
         res.json({ user });
     } catch (error) {
         next(error);
     }
 };
 
-// ─── DELETE /api/users/:id  (admin only) ────────────────────────────────────
+// ─── DELETE /api/users/:id  (admin) ──────────────────────────────────────────
 const deleteUser = async (req, res, next) => {
     try {
-        // Prevent admin from deleting their own account via this endpoint
         if (req.params.id === req.user.id) {
-            return res.status(400).json({
-                error: 'You cannot delete your own admin account.',
-            });
+            return res.status(400).json({ error: 'You cannot delete your own admin account.' });
         }
-
         const user = await User.findByPk(req.params.id);
-        if (!user) {
-            return res.status(404).json({ error: 'User not found.' });
-        }
-
+        if (!user) return res.status(404).json({ error: 'User not found.' });
         await user.destroy();
         res.json({ message: 'User deleted successfully.' });
     } catch (error) {

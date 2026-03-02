@@ -22,9 +22,10 @@ const User = sequelize.define('User', {
         allowNull: false,
     },
     role: {
-        type: DataTypes.ENUM('admin', 'student'),
+        type: DataTypes.STRING(10),   // SQLite has no ENUM → store as string
         defaultValue: 'student',
         allowNull: false,
+        validate: { isIn: [['admin', 'student']] },
     },
     avatar_url: {
         type: DataTypes.STRING(500),

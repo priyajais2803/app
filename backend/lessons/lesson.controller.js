@@ -1,39 +1,19 @@
 const { body, validationResult } = require('express-validator');
-const multer = require('multer');
 const { Lesson, Course, Enrollment } = require('../models');
-const storageService = require('../storage/storage.service');
-
-// ─── Multer — memory storage for S3 upload ──────────────────────────────────
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB
-    fileFilter: (req, file, cb) => {
-        const allowedTypes = [
-            'video/mp4', 'video/webm', 'video/avi', 'video/quicktime',
-            'application/pdf',
-        ];
-        if (allowedTypes.includes(file.mimetype)) {
-            cb(null, true);
-        } else {
-            cb(new Error('Invalid file type. Only videos (mp4, webm, avi, mov) and PDFs are allowed.'));
-        }
-    },
-});
+const { upload, deleteFile, getFileUrl } = require('../storage/storage.service');
 
 // ─── Validation ──────────────────────────────────────────────────────────────
-// Create: title is required
 const createLessonValidation = [
     body('title').trim().notEmpty().withMessage('Title is required'),
     body('sort_order').optional().isInt({ min: 0 }).withMessage('Sort order must be a non-negative integer'),
 ];
 
-// Update: title is optional (PATCH-style)
 const updateLessonValidation = [
     body('title').optional().trim().notEmpty().withMessage('Title cannot be empty'),
     body('sort_order').optional().isInt({ min: 0 }).withMessage('Sort order must be a non-negative integer'),
 ];
 
-// ─── POST /api/courses/:courseId/lessons  (admin only) ──────────────────────
+// ─── POST /api/courses/:courseId/lessons  (admin) ───────────────────────────
 const createLesson = async (req, res, next) => {
     try {
         const errors = validationResult(req);
@@ -42,17 +22,13 @@ const createLesson = async (req, res, next) => {
         }
 
         const { courseId } = req.params;
+
         const course = await Course.findByPk(courseId);
-        if (!course) {
-            return res.status(404).json({ error: 'Course not found.' });
-        }
+        if (!course) return res.status(404).json({ error: 'Course not found.' });
 
         if (!req.file) {
             return res.status(400).json({ error: 'A file (video or PDF) is required.' });
         }
-
-        // Upload to S3-compatible storage
-        const { key } = await storageService.uploadFile(req.file);
 
         const type = req.file.mimetype === 'application/pdf' ? 'pdf' : 'video';
 
@@ -60,11 +36,17 @@ const createLesson = async (req, res, next) => {
             course_id: courseId,
             title: req.body.title,
             type,
-            file_url: key, // store the S3 key, signed URL generated on read
+            file_url: req.file.filename,   // store just the filename, not full path
             sort_order: req.body.sort_order || 0,
         });
 
-        res.status(201).json({ message: 'Lesson created successfully.', lesson });
+        res.status(201).json({
+            message: 'Lesson created successfully.',
+            lesson: {
+                ...lesson.toJSON(),
+                file_url: getFileUrl(req, req.file.filename),
+            },
+        });
     } catch (error) {
         next(error);
     }
@@ -76,9 +58,7 @@ const listLessons = async (req, res, next) => {
         const { courseId } = req.params;
 
         const course = await Course.findByPk(courseId);
-        if (!course) {
-            return res.status(404).json({ error: 'Course not found.' });
-        }
+        if (!course) return res.status(404).json({ error: 'Course not found.' });
 
         // Admin can always view; students must be enrolled
         if (req.user.role !== 'admin') {
@@ -111,9 +91,7 @@ const getLesson = async (req, res, next) => {
             include: [{ model: Course, as: 'course', attributes: ['id', 'title'] }],
         });
 
-        if (!lesson) {
-            return res.status(404).json({ error: 'Lesson not found.' });
-        }
+        if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
 
         // Admin can always access; students must be enrolled
         if (req.user.role !== 'admin') {
@@ -127,14 +105,13 @@ const getLesson = async (req, res, next) => {
             }
         }
 
-        // Generate a time-limited signed URL (1 hour)
-        const signedUrl = await storageService.generateSignedUrl(lesson.file_url);
+        // Build a public URL from the stored filename
+        const lessonData = lesson.toJSON();
 
         res.json({
             lesson: {
-                ...lesson.toJSON(),
-                signed_url: signedUrl,
-                file_url: undefined, // hide the raw S3 key from the response
+                ...lessonData,
+                file_url: getFileUrl(req, lessonData.file_url),
             },
         });
     } catch (error) {
@@ -142,7 +119,7 @@ const getLesson = async (req, res, next) => {
     }
 };
 
-// ─── PUT /api/lessons/:id  (admin only) ─────────────────────────────────────
+// ─── PUT /api/lessons/:id  (admin) ──────────────────────────────────────────
 const updateLesson = async (req, res, next) => {
     try {
         const errors = validationResult(req);
@@ -151,19 +128,16 @@ const updateLesson = async (req, res, next) => {
         }
 
         const lesson = await Lesson.findByPk(req.params.id);
-        if (!lesson) {
-            return res.status(404).json({ error: 'Lesson not found.' });
-        }
+        if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
 
         const updates = {};
         if (req.body.title !== undefined) updates.title = req.body.title;
         if (req.body.sort_order !== undefined) updates.sort_order = req.body.sort_order;
 
-        // Replace file if a new one is uploaded
+        // If a new file is uploaded, delete the old one and replace it
         if (req.file) {
-            await storageService.deleteFile(lesson.file_url);
-            const { key } = await storageService.uploadFile(req.file);
-            updates.file_url = key;
+            await deleteFile(lesson.file_url);
+            updates.file_url = req.file.filename;
             updates.type = req.file.mimetype === 'application/pdf' ? 'pdf' : 'video';
         }
 
@@ -173,24 +147,27 @@ const updateLesson = async (req, res, next) => {
 
         await lesson.update(updates);
 
-        res.json({ message: 'Lesson updated successfully.', lesson });
+        res.json({
+            message: 'Lesson updated successfully.',
+            lesson: {
+                ...lesson.toJSON(),
+                file_url: getFileUrl(req, lesson.file_url),
+            },
+        });
     } catch (error) {
         next(error);
     }
 };
 
-// ─── DELETE /api/lessons/:id  (admin only) ──────────────────────────────────
+// ─── DELETE /api/lessons/:id  (admin) ────────────────────────────────────────
 const deleteLesson = async (req, res, next) => {
     try {
         const lesson = await Lesson.findByPk(req.params.id);
-        if (!lesson) {
-            return res.status(404).json({ error: 'Lesson not found.' });
-        }
+        if (!lesson) return res.status(404).json({ error: 'Lesson not found.' });
 
-        // Delete file from S3 first
-        await storageService.deleteFile(lesson.file_url);
-
+        await deleteFile(lesson.file_url);  // delete from local disk
         await lesson.destroy();
+
         res.json({ message: 'Lesson deleted successfully.' });
     } catch (error) {
         next(error);
