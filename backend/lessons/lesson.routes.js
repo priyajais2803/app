@@ -9,18 +9,21 @@ const {
     getLesson,
     updateLesson,
     deleteLesson,
-    lessonValidation,
+    createLessonValidation,
+    updateLessonValidation,
 } = require('./lesson.controller');
 
-// Lesson routes
+// Student / admin — read
 router.get('/courses/:courseId/lessons', authenticate, listLessons);
 router.get('/lessons/:id', authenticate, getLesson);
+
+// Admin — write
 router.post(
     '/courses/:courseId/lessons',
     authenticate,
     authorize('admin'),
     upload.single('file'),
-    lessonValidation,
+    createLessonValidation,
     createLesson
 );
 router.put(
@@ -28,7 +31,7 @@ router.put(
     authenticate,
     authorize('admin'),
     upload.single('file'),
-    lessonValidation,
+    updateLessonValidation,
     updateLesson
 );
 router.delete('/lessons/:id', authenticate, authorize('admin'), deleteLesson);

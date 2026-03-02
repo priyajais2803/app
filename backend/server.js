@@ -14,6 +14,7 @@ const userRoutes = require('./users/user.routes');
 const courseRoutes = require('./courses/course.routes');
 const lessonRoutes = require('./lessons/lesson.routes');
 const purchaseRoutes = require('./purchases/purchase.routes');
+const adminRoutes = require('./admin/admin.routes');
 
 const app = express();
 
@@ -36,6 +37,7 @@ app.use('/api/users', userRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api', lessonRoutes);
 app.use('/api', purchaseRoutes);
+app.use('/api/admin', adminRoutes);
 
 // 404 handler
 app.use((req, res) => {
